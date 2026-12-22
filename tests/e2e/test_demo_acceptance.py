@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ def test_demo_runs_a_credential_free_recover_and_integrate_lifecycle(
     assert report["status"] == "passed"
     assert report["provider"] == "scripted-fake"
     assert report["intentional_failure"][0]["status"] == "failed"
+    assert report["intentional_failure"][0]["returncode"] == 1
+    assert report["intentional_failure"][0]["command"][0] == sys.executable
     assert report["cleaned_worktrees"] == ["DEMO-1", "DEMO-2"]
     assert (git_repo / "demo" / "worker-one.txt").exists()
     assert (git_repo / "demo" / "worker-two.txt").exists()
