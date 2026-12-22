@@ -74,37 +74,28 @@ def generate_hermes_profile(
     atomic_write_text(instructions_path, instructions)
     atomic_write_text(soul_path, soul)
     atomic_write_text(skill_path, _skill(instructions))
+    repository = str(config.repository_root)
+    mcp_server = {
+        "command": "warden",
+        "args": ["mcp", "serve", "--repo", repository],
+        "cwd": repository,
+    }
     atomic_write_text(
         mcp_config_path,
         json.dumps(
-            {
-                "mcpServers": {
-                    "railwarden": {
-                        "command": "warden",
-                        "args": ["mcp", "serve"],
-                        "cwd": str(config.repository_root),
-                    }
-                }
-            },
+            {"mcpServers": {"railwarden": mcp_server}},
             indent=2,
             sort_keys=True,
         )
         + "\n",
     )
-    command = _railwarden_mcp_command()
     model_payload = _orchestrator_model_payload(session, runtime_env)
     payload = {
         "model": model_payload,
         "providers": {},
         "toolsets": ["hermes-cli"],
         "terminal": {"backend": "local"},
-        "mcp_servers": {
-            "railwarden": {
-                "command": command[0],
-                "args": command[1:],
-                "enabled": True,
-            }
-        },
+        "mcp_servers": {"railwarden": {**mcp_server, "enabled": True}},
     }
     atomic_write_text(config_path, yaml.safe_dump(payload, sort_keys=False))
     validate_hermes_orchestrator_config(session, config_path)
@@ -176,10 +167,6 @@ def _write_hermes_dotenv(home: Path, env: dict[str, str]) -> None:
         lines.append(f"{key}={json.dumps(env[key])}")
     atomic_write_text(dotenv_path, "\n".join(lines) + "\n")
     dotenv_path.chmod(0o600)
-
-
-def _railwarden_mcp_command() -> list[str]:
-    return ["warden", "mcp", "serve"]
 
 
 def _hermes_provider(provider: str) -> str:

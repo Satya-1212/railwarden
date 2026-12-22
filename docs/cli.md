@@ -142,6 +142,9 @@ RailWarden exposes tools for Hermes or any MCP client:
 warden mcp serve
 ```
 
+Pass `--repo /path/to/repo` when the MCP client starts RailWarden outside the
+project directory. Guided setup sets this automatically for Hermes.
+
 Representative tools include:
 
 - `railwarden.goal.submit`
