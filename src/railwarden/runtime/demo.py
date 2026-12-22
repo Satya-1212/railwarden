@@ -7,6 +7,7 @@ ledger, validation, retry, and integration mechanics used by the runtime.
 
 from __future__ import annotations
 
+import sys
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -181,7 +182,7 @@ def run_demo(repository: Path) -> dict[str, Any]:
             ValidationCommand(
                 "intentional-demo-failure",
                 Path(),
-                ("python", "-c", "raise SystemExit(1)"),
+                (sys.executable, "-c", "raise SystemExit(1)"),
             ),
         ),
     )
@@ -204,7 +205,7 @@ def run_demo(repository: Path) -> dict[str, Any]:
     )
     transition_task(runtime, tasks["DEMO-1"], "validating", {"attempt": 2})
     success_command = ValidationCommand(
-        "demo-validation", Path(), ("python", "-c", "print('demo ok')")
+        "demo-validation", Path(), (sys.executable, "-c", "print('demo ok')")
     )
     files = replace(files, validation=(success_command,))
     review_task_package(files.project, files.packages["DEMO-1"], tasks["DEMO-1"])

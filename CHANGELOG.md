@@ -4,6 +4,15 @@ All notable changes are documented here following Keep a Changelog principles. T
 
 ## [Unreleased]
 
+## [v0.4.1]
+
+### Fixed
+
+- Run demo validation with RailWarden's Python interpreter so the demo works in
+  a pipx install without a separate `python` command on PATH.
+
+## [v0.4.0]
+
 ### Added
 
 - Guided `warden setup` selects a planner and coding workers, connects Hermes,
