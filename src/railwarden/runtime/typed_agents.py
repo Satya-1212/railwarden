@@ -39,9 +39,9 @@ def typed_agent_spec(
     )
 
 
-def pydanticai_model(model_profile: ModelProfile) -> Any:
+def pydanticai_model(model_profile: ModelProfile, *, api_key: str | None = None) -> Any:
     provider = model_profile.provider
-    api_key = _auth_env_value(model_profile.auth_ref)
+    api_key = api_key or _auth_env_value(model_profile.auth_ref)
     if provider == "openai":
         from pydantic_ai.models.openai import OpenAIResponsesModel
         from pydantic_ai.providers.openai import OpenAIProvider

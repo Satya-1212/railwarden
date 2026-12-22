@@ -56,14 +56,18 @@ flowchart TD
 
 ## Quick start
 
-After a tagged release is published, the supported public install paths are:
+Install RailWarden with Python 3.12, then run setup from a Git repository:
 
 ```bash
-uvx railwarden --help
-# or
-pipx install railwarden
-warden --help
+pipx install --python python3.12 railwarden
+cd /path/to/your/repo
+warden setup
 ```
+
+Choose Claude Code, Codex, or Antigravity to plan the work. Choose the coding
+workers and Hermes model separately. The wizard checks the selected tools and
+opens the factory in tmux. In the Hermes pane, describe what to build and approve
+the plan after reviewing it. See the [first-run guide](docs/user-guide.md).
 
 From a disposable repository, run the credential-free deterministic demo. `scripted-fake` is demo/test infrastructure only; it is not a production provider adapter.
 

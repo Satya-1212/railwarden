@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -102,6 +102,7 @@ class SessionProfile:
     validator: AgentInstance | None = None
     fallback_policy: str = "prompt-before-swap"
     budget_label: str = "default"
+    planner_override: bool = False
 
     @property
     def agents(self) -> tuple[AgentInstance, ...]:
@@ -230,7 +231,8 @@ def _merge_launch_setup_profile(profile: ModelProfile, setup_name: str) -> Model
 
 def _default_provider_model(provider: str) -> str:
     defaults = {
-        "codex": "gpt-5.5?reasoning=high",
+        "codex": "default",
+        "claude": "default",
         "antigravity": "gemini-3.5-flash-low",
         "composer": "grok-composer-2.5-fast",
         "openai": "gpt-5.2",
@@ -244,10 +246,14 @@ def _default_provider_model(provider: str) -> str:
 def _legacy_model_ref(model: str, *, provider: str, role: str | None = None) -> str:
     if ":" in model:
         return model
+    if role == "architect":
+        return f"{provider}:{model}"
     if provider == "codex" and role in {"orchestrator", "reviewer"}:
         return "codex:gpt-5.5?reasoning=high"
     normalized_provider = (
-        provider if provider in {"codex", "antigravity", "composer"} else "openai"
+        provider
+        if provider in {"codex", "claude", "antigravity", "composer"}
+        else "openai"
     )
     slug = (
         model.lower()
@@ -272,7 +278,10 @@ def load_session_profile(config: ProjectConfig) -> SessionProfile:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ConfigurationError(f"Invalid session profile: {path}")
-    return _session_from_json(payload)
+    profile = _session_from_json(payload)
+    if not profile.planner_override:
+        profile = replace(profile, architect=default_session_profile(config).architect)
+    return profile
 
 
 def update_agent(profile: SessionProfile, agent: AgentInstance) -> SessionProfile:
@@ -299,6 +308,12 @@ def update_agent(profile: SessionProfile, agent: AgentInstance) -> SessionProfil
         else profile.validator,
         fallback_policy=profile.fallback_policy,
         budget_label=profile.budget_label,
+        planner_override=profile.planner_override
+        or (
+            agent.agent_id == profile.architect.agent_id
+            and agent.model_profile.model_ref
+            != profile.architect.model_profile.model_ref
+        ),
     )
 
 
@@ -328,6 +343,7 @@ def _session_from_json(payload: dict[str, object]) -> SessionProfile:
         else None,
         fallback_policy=str(payload.get("fallback_policy", "prompt-before-swap")),
         budget_label=str(payload.get("budget_label", "default")),
+        planner_override=bool(payload.get("planner_override", False)),
     )
 
 

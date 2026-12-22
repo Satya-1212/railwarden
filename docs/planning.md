@@ -53,16 +53,16 @@ RailWarden should not dispatch workers until the plan is approved and frozen. Th
 approval boundary prevents workers from implementing moving targets and gives
 RailWarden a deterministic contract to enforce.
 
-## Current Defaults
+## Choosing a planner
 
-The default setup still records Antigravity as the architect provider:
+Use `warden setup` to select Claude Code, Codex, or Antigravity with its CLI
+sign-in. You can also choose Claude API and use an Anthropic API key. Choose
+a model ID or keep the provider default where offered.
+The same selection is used by the CLI and the Hermes MCP planning tools.
 
-```yaml
-planning:
-  provider: antigravity
-  model: Claude Opus 4.6 (Thinking)
-  approval_required: true
-```
+An existing project's `planning.provider` and `planning.model` are still
+supported. A planner explicitly chosen in the launch wizard overrides those
+settings for the saved session. Running setup again resets that override.
 
-Use `warden doctor` to verify whether the configured planner is installed and
-usable.
+In guided projects, approving a plan commits its frozen contract and context
+before dispatch on the integration branch.

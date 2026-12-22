@@ -266,6 +266,14 @@ Repository: {config.repository_root}
 Runtime: {config.runtime_directory}
 Integration branch: {config.integration_branch}
 
+First run:
+1. When the user describes a goal, inspect the repository and project context.
+2. Complete missing context files with `railwarden.context.write`, using filenames such as PROJECT_CONTEXT.md.
+3. Submit the goal with `railwarden.goal.submit` and check `railwarden.plan.status`.
+4. Show the proposal from `railwarden.plan.show` and wait for explicit user approval.
+5. Call `railwarden.plan.approve` after approval. The controller starts eligible workers.
+6. Report the task status and tell the user to run `warden approve-merge` when operator approval is required.
+
 Event loop:
 1. Observe `railwarden.state.snapshot` and `railwarden.events.tail`.
 2. Diagnose the current runtime fact, especially `decision_required` events.

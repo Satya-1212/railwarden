@@ -2,21 +2,39 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TypedDict
 
 from railwarden import __version__
 from railwarden.cli import ui
+from railwarden.cli.setup import (
+    choose_setup,
+    launch_blockers,
+    setup_paths,
+    unrelated_tracked_changes,
+)
 from railwarden.compat import environment_value, project_config_directory
-from railwarden.config.init import initialize_project
+from railwarden.config.init import configure_setup, initialize_project
 from railwarden.config.loader import load_project_files
+from railwarden.config.models import ProjectConfig
 from railwarden.engine.controller import controller_tick
 from railwarden.engine.dashboard import render_dashboard
 from railwarden.errors import RailWardenError
-from railwarden.git import discover_repo
+from railwarden.git import (
+    branch_is_ancestor,
+    commit_paths,
+    current_branch,
+    discover_repo,
+    head,
+    run_git,
+    tracked_is_clean,
+)
 from railwarden.hermes.kanban import (
     HermesAdapter,
     apply_bootstrap,
@@ -43,7 +61,9 @@ from railwarden.models.registry import list_models, validate_model_refs
 from railwarden.planning.antigravity import AntigravityClaudePlanner
 from railwarden.planning.jobs import execute_planning_job
 from railwarden.planning.pipeline import approve_latest_plan, create_pending_plan
+from railwarden.planning.providers import PLANNERS, planner_status, selected_planner
 from railwarden.providers.adapters import default_adapters
+from railwarden.providers.codex import codex_models
 from railwarden.runtime.checkpoints import create_checkpoint_commit
 from railwarden.runtime.context import context_status, write_context_file
 from railwarden.runtime.decisions import inspect_failure, record_decision
@@ -66,6 +86,7 @@ from railwarden.runtime.session import (
     AgentInstance,
     QuotaPolicy,
     SessionProfile,
+    default_session_profile,
     load_session_profile,
     model_profile_from_ref,
     reset_agent_for_launch,
@@ -81,7 +102,13 @@ from railwarden.scheduler.classifier import (
     package_worktree,
 )
 from railwarden.scheduler.dag import Dag
-from railwarden.tmux.session import create_session, panes, session_name, stop_session
+from railwarden.tmux.session import (
+    create_session,
+    has_session,
+    panes,
+    session_name,
+    stop_session,
+)
 from railwarden.validation.package import validate_task_package
 from railwarden.validation.review import review_task_package
 
@@ -166,27 +193,187 @@ def cmd_demo(args: argparse.Namespace) -> int:
 def cmd_setup(args: argparse.Namespace) -> int:
     root = discover_repo(Path.cwd())
     config_dir = project_config_directory(root)
-    configured = (config_dir / "project.yaml").exists() or (
-        config_dir / "factory.yaml"
-    ).exists()
-    created = False
-    if not configured:
-        if not args.yes:
-            ui.banner("RailWarden setup", subtitle=str(root))
-            ui.warning("This repository is not configured yet.")
-            ui.info("Run [bold]warden setup --yes[/] to create project config.")
-            ui.info("Then run [bold]warden doctor[/] before launch.")
-            return 0
-        result = initialize_project(root, yes=True)
-        created = True
-        if result.get("needs_commit"):
-            ui.warning("Configuration files are ready - commit them before proceeding.")
-    ui.setup_summary_block(
-        repository=str(root),
-        configured=configured or created,
-        created=created,
+    configured = any(
+        (config_dir / name).exists() for name in ("project.yaml", "factory.yaml")
     )
-    return 0
+    interactive = sys.stdin.isatty() and not args.yes
+    explicit_choices = (
+        args.planner is not None or args.planner_model is not None or bool(args.worker)
+    )
+    if not interactive and not args.yes:
+        ui.info(
+            "Run warden setup in a terminal for guided setup, or use warden setup --yes for scripts."
+        )
+        return 0
+
+    if not interactive and not explicit_choices:
+        if not configured:
+            result = initialize_project(root, yes=True)
+            if result.get("needs_commit"):
+                ui.warning(
+                    "Configuration files are ready. Commit them before proceeding."
+                )
+        ui.setup_summary_block(
+            repository=str(root), configured=True, created=not configured
+        )
+        return 0
+
+    existing = load_project_files(root).project if configured else None
+    if existing and shutil.which("tmux") and has_session(session_name(existing)):
+        raise RailWardenError(
+            "Stop the running factory with warden stop before changing its setup."
+        )
+    if interactive and not tracked_is_clean(root):
+        config_file = config_dir / "factory.yaml"
+        if not config_file.is_file():
+            config_file = config_dir / "project.yaml"
+        if not configured or unrelated_tracked_changes(
+            root, setup_paths(root, config_file)
+        ):
+            raise RailWardenError(
+                "Commit your project changes before setting up the integration branch."
+            )
+
+    if interactive:
+        ui.banner("Set up RailWarden", subtitle=str(root))
+        ui.info(
+            "Choose a planner and coding workers. Hermes will coordinate them after you approve a plan."
+        )
+    choices = choose_setup(
+        existing,
+        planner=args.planner,
+        model=args.planner_model,
+        workers=args.worker,
+        interactive=interactive,
+    )
+    if interactive and not ui.prompt_bool(
+        True,
+        "Save these choices and commit the generated setup files on the integration branch?",
+    ):
+        return 0
+    if not configured:
+        initialize_project(root, yes=True)
+    config = load_project_files(root).project
+    old_profile = load_session_profile(config)
+    if interactive and current_branch(root) != config.integration_branch:
+        starting_head = head(root)
+        can_fast_forward = branch_is_ancestor(
+            root, config.integration_branch, starting_head
+        )
+        run_git(root, "switch", config.integration_branch)
+        if can_fast_forward and head(root) != starting_head:
+            run_git(root, "merge", "--ff-only", starting_head)
+
+    config_path = configure_setup(
+        root,
+        planner=choices.planner,
+        model=choices.model,
+        workers=choices.workers,
+        commit_approved_plan=True if interactive else None,
+    )
+    config = load_project_files(root).project
+    defaults = default_session_profile(config, name=old_profile.name)
+    saved_workers = {agent.executor_adapter: agent for agent in old_profile.workers}
+    profile = replace(
+        old_profile,
+        architect=defaults.architect,
+        planner_override=False,
+        workers=tuple(
+            saved_workers.get(agent.executor_adapter, agent)
+            for agent in defaults.workers
+        ),
+    )
+    if interactive:
+        orchestrator = profile.orchestrator
+        if (
+            orchestrator.model_profile.provider == "codex"
+            and not orchestrator.setup_name
+        ):
+            models = codex_models()
+            if models and orchestrator.model_profile.model not in models:
+                orchestrator = reset_agent_for_launch(
+                    orchestrator, model_ref=f"codex:{models[0]}"
+                )
+                profile = replace(profile, orchestrator=orchestrator)
+        if choices.planner == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
+            planner_key = _prompt_secret(
+                "Anthropic API key for planning",
+                hint="Leave blank to configure the key later. The key is saved outside the repository.",
+            )
+            if planner_key:
+                planner_setup_name = f"{session_name(config)}-planner"
+                auth_var = default_auth_env_var("anthropic", planner_setup_name)
+                setup = LaunchSetup(
+                    planner_setup_name,
+                    "anthropic",
+                    choices.model,
+                    auth_env_var=auth_var,
+                )
+                save_launch_setup(setup, env={auth_var: planner_key})
+                profile = replace(
+                    profile,
+                    planner_override=True,
+                    architect=reset_agent_for_launch(
+                        profile.architect,
+                        model_ref=setup.model_ref,
+                        auth_ref=f"env:{auth_var}",
+                        setup_name=planner_setup_name,
+                    ),
+                )
+        model_ref, auth_ref, setup_name = _select_setup_for_agent(
+            profile.orchestrator,
+            default_model_ref=profile.orchestrator.model_profile.model_ref,
+            setups=load_launch_setups(),
+        )
+        profile = replace(
+            profile,
+            orchestrator=reset_agent_for_launch(
+                profile.orchestrator,
+                model_ref=model_ref,
+                auth_ref=auth_ref,
+                setup_name=setup_name,
+            ),
+        )
+        if ui.prompt_bool(False, "Choose specific models for your coding workers?"):
+            customized = []
+            for worker in profile.workers:
+                model_ref, auth_ref, setup_name = _select_setup_for_agent(
+                    worker,
+                    default_model_ref=worker.model_profile.model_ref,
+                    setups=load_launch_setups(),
+                )
+                customized.append(
+                    reset_agent_for_launch(
+                        worker,
+                        model_ref=model_ref,
+                        auth_ref=auth_ref,
+                        setup_name=setup_name,
+                    )
+                )
+            profile = replace(profile, workers=tuple(customized))
+        commit_paths(root, "Set up RailWarden", setup_paths(root, config_path))
+    save_session_profile(config, profile)
+    ui.success(
+        f"Planner: {PLANNERS[choices.planner]}. Workers: {', '.join(choices.workers)}."
+    )
+    if not interactive or args.no_launch:
+        if not interactive:
+            ui.info("Commit the setup files before opening the factory.")
+        ui.info("Run warden start to open the factory.")
+        return 0
+
+    blockers = launch_blockers(config)
+    if blockers:
+        for blocker in blockers:
+            ui.warning(blocker)
+        ui.info(
+            "Your setup is saved. Run warden start after completing the steps above."
+        )
+        return 0
+    ui.info(
+        "In the Hermes pane, describe what you want built. Review and approve the plan when it is ready."
+    )
+    return _launch_profile(config, profile, attach=True)
 
 
 def cmd_adopt(args: argparse.Namespace) -> int:
@@ -265,6 +452,10 @@ def cmd_start(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     profile_path = files.project.runtime_directory / "state" / "session-profile.json"
     if profile_path.exists():
+        if files.project.execution_commit_approved_plan:
+            blockers = launch_blockers(files.project)
+            if blockers:
+                raise RailWardenError(" ".join(blockers))
         profile = load_session_profile(files.project)
         hermes_profile = generate_hermes_profile(files.project, profile)
         name = create_session(
@@ -419,6 +610,24 @@ def _create_named_setup(agent: AgentInstance) -> CreatedSetup:
     if provider == "codex":
         model, reasoning = _split_reasoning(model)
     elif provider in {"openai", "anthropic", "gemini"}:
+        if (
+            provider == "anthropic"
+            and agent.role == "orchestrator"
+            and _prompt_choice(
+                "hermes",
+                "How should Hermes connect to Claude?",
+                {
+                    "hermes": "Use your existing Hermes sign-in",
+                    "api-key": "Enter an Anthropic API key",
+                },
+            )
+            == "hermes"
+        ):
+            ui.info("Run hermes model to sign in to Anthropic if needed.")
+            return {
+                "setup": LaunchSetup(name=name, provider=provider, model=model),
+                "env": {},
+            }
         auth_env_var = default_auth_env_var(provider, name)
         api_key = _prompt_secret(f"{provider} API key")
         env[auth_env_var] = api_key
@@ -482,6 +691,12 @@ def _create_named_setup(agent: AgentInstance) -> CreatedSetup:
 
 def _prompt_model(provider: str) -> str:
     choices = MODEL_CHOICES[provider]
+    if provider == "codex":
+        models = codex_models()
+        if models:
+            choices = {model: model for model in models} | {
+                "custom": "Enter a custom Codex model"
+            }
     default = next(iter(choices))
     value = _prompt_choice(default, f"{provider} model", choices)
     if value == "custom":
@@ -632,9 +847,10 @@ def _print_doctor(payload: dict[str, Any]) -> None:
     if planner:
         _section("Planning architect")
         _table(
-            ["Detected", "Authenticated", "Model", "Limitation"],
+            ["Planner", "Detected", "Signed in", "Model", "Next step"],
             [
                 [
+                    planner.get("provider", "-"),
                     planner.get("detected"),
                     planner.get("authenticated"),
                     planner.get("model_identifier", "-"),
@@ -671,21 +887,21 @@ LAUNCH_PRESETS: dict[str, dict[str, str]] = {
         "reviewer": "",
     },
     "default-dev-shop": {
-        "description": "Keep the current Hermes orchestrator profile, use Antigravity for planning, and Codex/Antigravity/Composer workers.",
+        "description": "Use the configured planner and workers with the current Hermes model.",
         "orchestrator": "",
-        "architect": "antigravity:claude-opus-4.6-thinking",
+        "architect": "",
         "reviewer": "",
     },
     "codex-antigravity": {
-        "description": "Keep the current Hermes orchestrator, use Codex for coding, and Antigravity for planning.",
+        "description": "Use the configured planner and workers with the current Hermes model.",
         "orchestrator": "",
-        "architect": "antigravity:claude-opus-4.6-thinking",
+        "architect": "",
         "reviewer": "",
     },
     "local-only": {
         "description": "Keep the current Hermes orchestrator and prefer local Ollama for API-backed review/repair roles.",
         "orchestrator": "",
-        "architect": "antigravity:claude-opus-4.6-thinking",
+        "architect": "",
         "reviewer": "ollama:qwen3-coder@http://localhost:11434",
     },
     "advanced": {
@@ -714,9 +930,8 @@ ROLE_PROVIDER_CHOICES: dict[str, dict[str, str]] = {
         "ollama": "Local Ollama",
         "openai-compatible": "Custom OpenAI-compatible endpoint",
     },
-    "architect": {
-        "antigravity": "Antigravity CLI",
-    },
+    "architect": PLANNERS,
+    "coder:claude": {"claude": "Claude Code"},
     "coder:codex": {
         "codex": "OpenAI Codex CLI",
     },
@@ -746,6 +961,10 @@ ROLE_PROVIDER_CHOICES: dict[str, dict[str, str]] = {
 
 
 MODEL_CHOICES: dict[str, dict[str, str]] = {
+    "claude": {
+        "default": "Use the model configured in Claude Code",
+        "custom": "Enter a Claude Code model",
+    },
     "codex": {
         "gpt-5.5?reasoning=high": "GPT-5.5 high reasoning",
         "gpt-5.5?reasoning=medium": "GPT-5.5 medium reasoning",
@@ -806,7 +1025,11 @@ def _agent_with_model_and_policy(
         agent_id=updated.agent_id,
         role=updated.role,
         model_profile=updated.model_profile,
-        executor_adapter=updated.executor_adapter,
+        executor_adapter=(
+            updated.model_profile.provider
+            if agent.role == "architect"
+            else updated.executor_adapter
+        ),
         setup_name=updated.setup_name,
         state=updated.state,
         quota_policy=quota_policy,
@@ -866,7 +1089,7 @@ def _build_launch_profile(
         preset["orchestrator"] or profile.orchestrator.model_profile.model_ref
     )
     architect_ref = preset["architect"] or profile.architect.model_profile.model_ref
-    worker_refs = [_default_worker_ref(worker) for worker in profile.workers]
+    worker_refs = [worker.model_profile.model_ref for worker in profile.workers]
     orchestrator_auth_ref = profile.orchestrator.model_profile.auth_ref
     architect_auth_ref = profile.architect.model_profile.auth_ref
     worker_auth_refs = [worker.model_profile.auth_ref for worker in profile.workers]
@@ -1067,46 +1290,44 @@ def _build_launch_profile(
         else None,
         fallback_policy=fallback_policy,
         budget_label=budget_label,
+        planner_override=profile.planner_override
+        or architect_ref != profile.architect.model_profile.model_ref,
     )
-
-
-def _default_worker_ref(worker: AgentInstance) -> str:
-    if worker.executor_adapter == "codex":
-        return "codex:gpt-5.5?reasoning=high"
-    if worker.executor_adapter == "antigravity":
-        return "antigravity:gemini-3.5-flash-low"
-    if worker.executor_adapter == "composer":
-        return "composer:grok-composer-2.5-fast"
-    return worker.model_profile.model_ref
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     profile = load_session_profile(files.project)
     profile = _build_launch_profile(profile, name=args.profile, preset_name=args.preset)
-    save_session_profile(files.project, profile)
-    hermes_profile = generate_hermes_profile(files.project, profile)
+    return _launch_profile(files.project, profile, attach=not args.no_attach)
+
+
+def _launch_profile(
+    config: ProjectConfig, profile: SessionProfile, *, attach: bool
+) -> int:
+    if profile.architect.model_profile.provider not in PLANNERS:
+        raise RailWardenError(f"Choose a planner from {', '.join(PLANNERS)}.")
+    save_session_profile(config, profile)
+    hermes_profile = generate_hermes_profile(config, profile)
     advance_workflow(
-        files.project.runtime_directory,
+        config.runtime_directory,
         "GOAL_RECEIVED",
         payload={"session_profile": profile.name},
     )
     name = create_session(
-        files.project,
-        attach=not args.no_attach,
+        config,
+        attach=attach,
         profile=profile,
         hermes_profile=hermes_profile,
     )
     attach_hint = (
         f"Attach with: [bold]warden attach[/] or [bold]tmux attach -t {name}[/]"
     )
-    if not args.no_attach:
+    if attach:
         attach_hint = ""
     ui.launch_summary(
         session=name,
-        profile_path=str(
-            files.project.runtime_directory / "state" / "session-profile.json"
-        ),
+        profile_path=str(config.runtime_directory / "state" / "session-profile.json"),
         hermes_home=str(hermes_profile.home),
         attach_hint=attach_hint,
     )
@@ -1272,9 +1493,13 @@ def cmd_decision_record(args: argparse.Namespace) -> int:
 def cmd_doctor(_args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     adapters = default_adapters()
-    planner = AntigravityClaudePlanner(files.project.planner_model).doctor()
+    selection = selected_planner(files.project)
+    planner = planner_status(selection)
     payload = doctor_report(files.project, adapters=adapters)
-    payload["planning_architect"] = planner.__dict__
+    payload["planning_architect"] = {
+        **planner.__dict__,
+        "provider": PLANNERS[selection.provider],
+    }
     payload["coordination"]["agent"] = "Hermes"
     payload["coordination"]["mailbox"] = str(
         files.project.runtime_directory / "state" / "hermes-mailbox.jsonl"
@@ -2213,8 +2438,25 @@ def build_parser() -> argparse.ArgumentParser:
     demo = sub.add_parser("demo", help="Run deterministic demo/test infrastructure.")
     demo.add_argument("demo_command", choices=["run"])
     demo.set_defaults(func=cmd_demo)
-    setup = sub.add_parser("setup")
-    setup.add_argument("--yes", action="store_true")
+    setup = sub.add_parser("setup", help="Choose your providers and start the factory.")
+    setup.add_argument(
+        "--yes", action="store_true", help="Write configuration without the wizard."
+    )
+    setup.add_argument("--planner", choices=sorted(PLANNERS))
+    setup.add_argument(
+        "--planner-model", help="Use a specific model supported by the chosen planner."
+    )
+    setup.add_argument(
+        "--worker",
+        action="append",
+        choices=sorted(default_adapters()),
+        help="Select a coding worker. Repeat for multiple providers.",
+    )
+    setup.add_argument(
+        "--no-launch",
+        action="store_true",
+        help="Save guided setup without opening tmux.",
+    )
     setup.set_defaults(func=cmd_setup)
     adopt = sub.add_parser("adopt")
     adopt.add_argument("repository", nargs="?")
@@ -2414,14 +2656,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.version:
         print(__version__)
         return 0
-    if args.command is None:
-        return cmd_start(argparse.Namespace(no_attach=False))
     func = getattr(args, "func", None)
-    if func is None:
-        parser.print_help()
-        return 0
     try:
+        if args.command is None:
+            return cmd_start(argparse.Namespace(no_attach=False))
+        if func is None:
+            parser.print_help()
+            return 0
         return int(func(args))
+    except KeyboardInterrupt:
+        return 130
     except RailWardenError as exc:
         print(f"warden: {exc}", file=sys.stderr)
         return 2

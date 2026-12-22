@@ -88,7 +88,11 @@ def load_project_config(repository_root: Path) -> ProjectConfig:
             cooldown_seconds=int(raw.get("cooldown_seconds", 3600)),
         )
     name = str(project.get("name") or repository_root.name)
-    default_model = str(planning.get("model", "Claude Opus 4.6 (Thinking)"))
+    planner_provider = str(planning.get("provider", "antigravity"))
+    planner_default = (
+        "Claude Opus 4.6 (Thinking)" if planner_provider == "antigravity" else "default"
+    )
+    default_model = str(planning.get("model", planner_default))
     hermes_fallback = hermes.get("fallback_model")
     profile_map_raw = hermes.get("profile_map", {})
     if not isinstance(profile_map_raw, dict):
@@ -115,7 +119,7 @@ def load_project_config(repository_root: Path) -> ProjectConfig:
             legacy_name=LEGACY_RUNTIME_DIR,
         ),
         board=board,
-        planner_provider=str(planning.get("provider", "antigravity")),
+        planner_provider=planner_provider,
         planner_model=default_model,
         planner_fallback_allowed=bool(
             planning.get("allow_fallback", hermes.get("allow_fallback", False))
@@ -145,6 +149,9 @@ def load_project_config(repository_root: Path) -> ProjectConfig:
         ),
         execution_preserve_partial_work_on_handoff=bool(
             execution.get("preserve_partial_work_on_handoff", True)
+        ),
+        execution_commit_approved_plan=bool(
+            execution.get("commit_approved_plan", False)
         ),
         supervision_mode=str(execution.get("supervision_mode", "controller")),
         monitoring_git_graph=bool(monitoring.get("git_graph", True)),

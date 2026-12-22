@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from railwarden.processes.supervisor import ManagedCommand
+from railwarden.providers.codex import codex_models
 from railwarden.providers.health import classify_failure
 
 
@@ -71,23 +72,55 @@ class ProviderAdapter:
                 "danger-full-access",
                 "--cd",
                 str(workspace),
-                "--model",
-                self.model,
-                "--output-last-message",
-                str(result_path),
-                str(prompt_path),
             ]
+            model = (
+                next(iter(codex_models()), "default")
+                if self.model == "default"
+                else self.model
+            )
+            if model != "default":
+                command.extend(("--model", model))
             if self.reasoning_effort is not None:
-                command[8:8] = [
-                    "--config",
-                    f'model_reasoning_effort="{self.reasoning_effort}"',
-                ]
+                command.extend(
+                    (
+                        "--config",
+                        f'model_reasoning_effort="{self.reasoning_effort}"',
+                    )
+                )
+            command.append("-")
             return ManagedCommand(
                 argv=tuple(command),
                 cwd=workspace,
+                stdin_path=prompt_path,
                 log_path=result_path.parent.parent
                 / "logs"
                 / f"{result_path.stem}-codex.log",
+            )
+        if self.name == "claude":
+            command = [
+                self.executable,
+                "--print",
+                "--output-format",
+                "text",
+                "--permission-mode",
+                "acceptEdits",
+                "--strict-mcp-config",
+                "--allowedTools",
+                "Bash(git status *)",
+                "Bash(git diff *)",
+                "Bash(git add *)",
+                "Bash(git commit *)",
+                "Bash(git rev-parse *)",
+            ]
+            if self.model != "default":
+                command.extend(("--model", self.model))
+            return ManagedCommand(
+                argv=tuple(command),
+                cwd=workspace,
+                stdin_path=prompt_path,
+                log_path=result_path.parent.parent
+                / "logs"
+                / f"{result_path.stem}-claude.log",
             )
         if self.name == "antigravity":
             return ManagedCommand(
@@ -132,6 +165,7 @@ class ProviderAdapter:
 def default_adapters() -> dict[str, ProviderAdapter]:
     return {
         "codex": ProviderAdapter("codex", "codex", "gpt-5.5", "high"),
+        "claude": ProviderAdapter("claude", "claude", "default"),
         "antigravity": ProviderAdapter("antigravity", "agy", "Gemini 3.1 Pro (High)"),
         "composer": ProviderAdapter("composer", "grok", "grok-composer-2.5-fast"),
     }

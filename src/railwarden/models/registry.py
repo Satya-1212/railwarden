@@ -15,10 +15,13 @@ class RegistryModel:
 
 DEFAULT_MODELS: tuple[RegistryModel, ...] = (
     RegistryModel(
-        "codex:gpt-5.5?reasoning=high",
-        "orchestrator/coder",
+        "codex:default",
+        "planner/coder",
         "cli",
-        "Codex CLI high reasoning",
+        "Use an available model from the Codex CLI catalog",
+    ),
+    RegistryModel(
+        "claude:default", "planner/coder", "cli", "Use the Claude Code CLI model"
     ),
     RegistryModel(
         "antigravity:claude-opus-4.6-thinking",

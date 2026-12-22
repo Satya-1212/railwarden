@@ -76,6 +76,16 @@ def tracked_is_clean(repository: Path) -> bool:
     return output(repository, "status", "--porcelain", "--untracked-files=no") == ""
 
 
+def commit_paths(repository: Path, message: str, paths: list[str]) -> str:
+    run_git(repository, "add", "--", *paths)
+    diff = run_git(repository, "diff", "--cached", "--quiet", "--", *paths, check=False)
+    if diff.returncode == 1:
+        run_git(repository, "commit", "--only", "-m", message, "--", *paths)
+    elif diff.returncode != 0:
+        raise GitError(f"Could not inspect the staged RailWarden files: {diff.stderr}")
+    return head(repository)
+
+
 def status_porcelain(repository: Path) -> str:
     return output(repository, "status", "--porcelain")
 
