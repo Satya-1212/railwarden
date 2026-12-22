@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "railwarden"
-version = "0.3.10"
+dynamic = ["version"]
 description = "Deterministic execution and integration control plane for multi-agent software development"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -24,6 +24,7 @@ classifiers = [
 dependencies = [
   "langgraph>=1.0",
   "jsonschema>=4.22",
+  "mcp>=1.28.1,<2",
   "pydantic-ai>=1.0",
   "PyYAML>=6.0.1",
   "questionary>=2.1.0",
@@ -42,6 +43,9 @@ lfg = "railwarden.cli.main:legacy_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/railwarden"]
+
+[tool.hatch.version]
+path = "src/railwarden/__init__.py"
 
 [tool.hatch.build]
 exclude = [

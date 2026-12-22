@@ -14,10 +14,12 @@ from pydantic import Field
 from railwarden.compat import environment_value, project_config_directory
 from railwarden.config.loader import load_project_files
 from railwarden.config.models import ProjectFiles
-from railwarden.engine.controller import controller_tick, integration_candidates
 from railwarden.errors import RailWardenError
-from railwarden.git import changed_files_in_commit, head
-from railwarden.integration.manager import integrate_one
+from railwarden.integration.manager import (
+    approve_merge,
+    integrate_next,
+    integration_candidates,
+)
 from railwarden.planning.jobs import planning_status, start_planning_job
 from railwarden.planning.pipeline import approve_latest_plan
 from railwarden.runtime.checkpoints import create_checkpoint_commit
@@ -39,8 +41,8 @@ from railwarden.scheduler.classifier import package_branch, package_worktree
 from railwarden.tmux.session import send_worker_message
 from railwarden.util.atomic import atomic_write_json, atomic_write_text
 from railwarden.validation.contract import validate_packages_for_freeze
-from railwarden.validation.package import run_package_validation
-from railwarden.validation.review import run_package_review
+from railwarden.validation.package import validate_task_package
+from railwarden.validation.review import review_task_package
 
 
 @dataclass(frozen=True)
@@ -340,7 +342,7 @@ def tools(start: Path) -> dict[str, Tool]:
             "railwarden.merge.approve",
             "Approve a package for merge.",
             no_args({"task_id": {"type": "string", "minLength": 1}}, ["task_id"]),
-            lambda payload: _task_set_status(start, payload, "merge_approved"),
+            lambda payload: _merge_approve(start, payload),
         ),
         "railwarden.goal.abort": Tool(
             "railwarden.goal.abort",
@@ -647,7 +649,7 @@ def fastmcp_server(start: Path | None = None) -> FastMCP:
         description="Approve a package for merge.",
     )
     def merge_approve(task_id: NonEmptyString) -> dict[str, Any]:
-        return _task_set_status(root, {"task_id": task_id}, "merge_approved")
+        return _merge_approve(root, {"task_id": task_id})
 
     @server.tool(
         name="railwarden.goal.abort",
@@ -828,51 +830,21 @@ def _task_set_status(
     return {"task": updated}
 
 
+def _merge_approve(start: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    files = load_project_files(start)
+    return {"task": approve_merge(files, str(payload["task_id"]), source="mcp")}
+
+
 def _validation_run(start: Path, payload: dict[str, Any]) -> dict[str, Any]:
     files = load_project_files(start)
     task, package = _task_match(files, str(payload["task_id"]))
-    workspace = Path(
-        str(task.get("worktree", package_worktree(files.project, package)))
-    )
-    commit_hash = str(task.get("commit_hash") or head(workspace))
-    evidence = run_package_validation(files.project, package, workspace, commit_hash)
-    transition_task(
-        files.project.runtime_directory,
-        task,
-        "validated" if evidence["status"] == "passed" else "blocked",
-        {"package_validation": evidence},
-    )
-    return evidence
+    return validate_task_package(files.project, package, task)
 
 
 def _review_run(start: Path, payload: dict[str, Any]) -> dict[str, Any]:
     files = load_project_files(start)
     task, package = _task_match(files, str(payload["task_id"]))
-    workspace = Path(
-        str(task.get("worktree", package_worktree(files.project, package)))
-    )
-    commit_hash = str(task.get("commit_hash") or head(workspace))
-    validation = task.get("package_validation")
-    if not isinstance(validation, dict):
-        validation = run_package_validation(
-            files.project, package, workspace, commit_hash
-        )
-    review = run_package_review(
-        files.project,
-        package,
-        task=task,
-        worker_provider=str(task.get("provider", "")),
-        reviewer_provider=None,
-        changed_files=changed_files_in_commit(workspace, commit_hash),
-        validation_evidence=validation,
-    )
-    transition_task(
-        files.project.runtime_directory,
-        task,
-        "review_passed" if review["status"] == "passed" else "blocked",
-        {"review": review},
-    )
-    return review
+    return review_task_package(files.project, package, task)
 
 
 def _failure_inspect(start: Path, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1007,17 +979,8 @@ def _contract_repair_apply(start: Path, payload: dict[str, Any]) -> dict[str, An
 
 def _integration_reconcile(start: Path) -> dict[str, Any]:
     files = load_project_files(start)
-    candidates = integration_candidates(files)
-    if not candidates:
-        return {"status": "idle", "integrated": None}
-    integrated = integrate_one(
-        config=files.project,
-        candidate=candidates[0],
-        validation_commands=files.validation,
-        execute=True,
-    )
-    controller_tick(files, launch=False, integrate=False)
-    return {"status": "integrated", "integrated": integrated}
+    integrated = integrate_next(files, execute=True)
+    return {"status": "integrated" if integrated else "idle", "integrated": integrated}
 
 
 def _worker_message(start: Path, payload: dict[str, Any]) -> dict[str, Any]:

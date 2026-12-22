@@ -109,15 +109,24 @@ def branch_is_ancestor(repository: Path, ancestor: str, descendant: str) -> bool
 
 
 def changed_files_in_commit(repository: Path, commit: str) -> list[str]:
-    text = output(
+    result = run_git(
         repository,
         "diff-tree",
         "--no-commit-id",
         "--name-only",
+        "--no-renames",
+        "-z",
         "-r",
         commit,
     )
-    return [line for line in text.splitlines() if line]
+    return [path for path in result.stdout.split("\0") if path]
+
+
+def changed_files_between(repository: Path, base: str, revision: str) -> list[str]:
+    result = run_git(
+        repository, "diff", "--no-renames", "--name-only", "-z", base, revision, "--"
+    )
+    return [path for path in result.stdout.split("\0") if path]
 
 
 def untracked_files(repository: Path) -> set[str]:
