@@ -10,6 +10,7 @@ import pytest
 
 from railwarden.cli import ui
 from railwarden.cli.main import main
+from railwarden.config.init import initialize_project
 from railwarden.config.loader import load_project_files
 from railwarden.engine.controller import controller_tick
 from railwarden.git import current_branch, head, run_git
@@ -63,6 +64,53 @@ else:
     assert '--print' in args and 'plan' in args
     print(plan)
 """
+
+
+def test_setup_menus_recreate_config_after_integration_fast_forward(
+    git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize_project(git_repo, yes=True)
+    run_git(git_repo, "commit", "-m", "Set up old RailWarden configuration")
+    run_git(git_repo, "branch", "-f", "integration/railwarden")
+    run_git(git_repo, "rm", "-r", ".railwarden")
+    run_git(git_repo, "commit", "-m", "Remove old RailWarden configuration")
+    before = head(git_repo)
+
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setenv("RAILWARDEN_HOME", str(tmp_path / "setup-home"))
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(
+        "railwarden.cli.setup.codex_models", lambda: ("model-a", "model-b")
+    )
+    monkeypatch.setattr("railwarden.cli.main.codex_models", lambda: ())
+
+    def choose(default: str, label: str, choices: dict[str, str]) -> str:
+        if label == "Which tool should plan the work?":
+            return "codex"
+        if label == "Planner model":
+            assert {"model-a", "model-b", "default", "custom"} <= choices.keys()
+            return "model-b"
+        return default
+
+    def choose_workers(
+        _defaults: tuple[str, ...], label: str, choices: dict[str, str]
+    ) -> list[str]:
+        assert label == "Which tools should write code?"
+        assert {"codex", "claude", "antigravity", "composer"} == choices.keys()
+        return ["claude", "codex"]
+
+    monkeypatch.setattr(ui, "prompt_choice", choose)
+    monkeypatch.setattr(ui, "prompt_multiple", choose_workers)
+    monkeypatch.setattr(ui, "prompt_bool", lambda default, *_args: default)
+
+    assert main(["setup", "--no-launch"]) == 0
+    config = load_project_files(git_repo).project
+    assert current_branch(git_repo) == config.integration_branch
+    assert head(git_repo, "main") == head(git_repo, "HEAD^") == before
+    assert run_git(git_repo, "status", "--porcelain").stdout == ""
+    assert config.planner_provider == "codex"
+    assert config.planner_model == "model-b"
+    assert config.worker_providers == ("claude", "codex")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Uses POSIX CLI stand-ins")

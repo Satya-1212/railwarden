@@ -13,6 +13,20 @@ from railwarden.errors import ConfigurationError
 from railwarden.git import branch_exists, output, run_git
 from railwarden.util.atomic import atomic_write_text
 
+DEFAULT_INTEGRATION_BRANCH = "integration/railwarden"
+
+
+def setup_config_path(root: Path) -> Path | None:
+    directory = project_config_directory(root)
+    return next(
+        (
+            path
+            for name in ("factory.yaml", "project.yaml")
+            if (path := directory / name).is_file()
+        ),
+        None,
+    )
+
 
 def detect_tools(repository_root: Path) -> list[str]:
     candidates = {
@@ -36,7 +50,7 @@ def default_project_payload(repository_root: Path) -> dict[str, object]:
         "project": {
             "name": name,
             "repository_root": "auto",
-            "integration_branch": "integration/railwarden",
+            "integration_branch": DEFAULT_INTEGRATION_BRANCH,
             "worktree_root": "auto",
             "board": f"railwarden-{name}",
         },
@@ -103,10 +117,11 @@ def configure_setup(
     workers: tuple[str, ...],
     commit_approved_plan: bool | None = None,
 ) -> Path:
-    config_dir = project_config_directory(root)
-    path = config_dir / "factory.yaml"
-    if not path.exists():
-        path = config_dir / "project.yaml"
+    path = setup_config_path(root)
+    if path is None:
+        raise ConfigurationError(
+            "There is no RailWarden configuration on this branch. Run warden setup here to create it."
+        )
     payload = yaml.safe_load(path.read_text(encoding="utf-8"))
     payload.setdefault("planning", {}).update({"provider": planner, "model": model})
     worker_config = payload.setdefault("workers", {})
@@ -190,7 +205,7 @@ def initialize_project(repository_root: Path, *, yes: bool) -> dict[str, object]
     needs_commit = False
     if yes:
         needs_commit = ensure_integration_baseline(
-            repository_root, "integration/railwarden"
+            repository_root, DEFAULT_INTEGRATION_BRANCH
         )
     branch = output(repository_root, "branch", "--show-current")
     return {

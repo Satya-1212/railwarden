@@ -153,7 +153,8 @@ def prompt_choice(default: str, label: str, choices: dict[str, str]) -> str:
         value = questionary.select(
             label,
             choices=[
-                Choice(value=key, title=f"{key} - {choices[key]}") for key in keys
+                Choice(value=key, title=f"{key} - {detail}" if detail else key)
+                for key, detail in choices.items()
             ],
             default=keys[default_index],
             instruction="(Up/Down move, Enter to select)",
@@ -181,6 +182,45 @@ def prompt_choice(default: str, label: str, choices: dict[str, str]) -> str:
     if value in choices:
         return value
     raise RailWardenError(f"Expected one of: {', '.join(choices)}")
+
+
+def prompt_multiple(
+    defaults: tuple[str, ...], label: str, choices: dict[str, str]
+) -> list[str]:
+    if not sys.stdin.isatty():
+        return list(defaults)
+    if use_interactive_select():
+        questionary, style = _questionary()
+        value = questionary.checkbox(
+            label,
+            choices=[
+                questionary.Choice(title=detail, value=key, checked=key in defaults)
+                for key, detail in choices.items()
+            ],
+            instruction="(Space to toggle, Enter to confirm)",
+            validate=lambda selected: True if selected else "Select at least one tool.",
+            style=style,
+        ).ask()
+        if value is None:
+            raise RailWardenError("Setup cancelled")
+        return list(value)
+    console.print(f"[bold]{label}[/]")
+    keys = list(choices)
+    for index, key in enumerate(keys, start=1):
+        marker = " (selected)" if key in defaults else ""
+        console.print(f"  {index}. {choices[key]}{marker}")
+    default_numbers = ", ".join(str(keys.index(key) + 1) for key in defaults)
+    while True:
+        value = input(f"Choose one or more numbers [{default_numbers}]: ").strip()
+        if not value:
+            return list(defaults)
+        selections = value.replace(",", " ").split()
+        if selections and all(
+            number.isascii() and number.isdigit() and 1 <= int(number) <= len(keys)
+            for number in selections
+        ):
+            return [keys[int(number) - 1] for number in selections]
+        warning("Choose numbers from the list.")
 
 
 def prompt_bool(default: bool, label: str) -> bool:
