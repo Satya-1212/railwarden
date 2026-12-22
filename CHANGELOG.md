@@ -4,6 +4,13 @@ All notable changes are documented here following Keep a Changelog principles. T
 
 ## [Unreleased]
 
+## [v0.4.2]
+
+### Fixed
+
+- Bind the Hermes MCP server to the project so tool calls work when Hermes
+  starts the server from another directory.
+
 ## [v0.4.1]
 
 ### Fixed

@@ -236,8 +236,16 @@ def test_hermes_profile_generation_is_runtime_only(git_repo: Path) -> None:
     assert hermes.command[4] == "chat"
     assert "--cli" in hermes.command
     mcp = json.loads(hermes.mcp_config_path.read_text(encoding="utf-8"))
-    assert mcp["mcpServers"]["railwarden"]["command"] == "warden"
-    assert mcp["mcpServers"]["railwarden"]["args"] == ["mcp", "serve"]
+    server = mcp["mcpServers"]["railwarden"]
+    assert server == {
+        "command": "warden",
+        "args": ["mcp", "serve", "--repo", str(git_repo)],
+        "cwd": str(git_repo),
+    }
+    assert yaml.safe_load(config)["mcp_servers"]["railwarden"] == {
+        **server,
+        "enabled": True,
+    }
 
 
 def test_hermes_profile_inherits_existing_auth(
@@ -328,8 +336,8 @@ def test_mcp_stdio_server_lists_and_calls_railwarden_tools(git_repo: Path) -> No
 
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "railwarden.cli.main", "mcp", "serve"],
-            cwd=git_repo,
+            args=["-m", "railwarden.cli.main", "mcp", "serve", "--repo", str(git_repo)],
+            cwd=git_repo.parent,
         )
         async with (
             stdio_client(params) as (read, write),

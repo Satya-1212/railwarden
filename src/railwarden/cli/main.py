@@ -2420,7 +2420,7 @@ def cmd_integrate(args: argparse.Namespace) -> int:
 def cmd_mcp(args: argparse.Namespace) -> int:
     if args.mcp_command != "serve":
         raise RailWardenError("Only `warden mcp serve` is supported")
-    return serve_mcp(Path.cwd())
+    return serve_mcp(args.repo.resolve() if args.repo else Path.cwd())
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2622,6 +2622,7 @@ def build_parser() -> argparse.ArgumentParser:
     decision_record.set_defaults(func=cmd_decision_record)
     mcp = sub.add_parser("mcp")
     mcp.add_argument("mcp_command", choices=["serve"])
+    mcp.add_argument("--repo", type=Path, help="Git repository to serve.")
     mcp.set_defaults(func=cmd_mcp)
     hermes = sub.add_parser(
         "hermes", help="Hermes supervisor and Kanban projection commands."
