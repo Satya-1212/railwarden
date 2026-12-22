@@ -4,7 +4,11 @@ from pathlib import Path
 
 import yaml
 
-from railwarden.compat import LEGACY_CONFIG_DIR, PREFERRED_CONFIG_DIR
+from railwarden.compat import (
+    LEGACY_CONFIG_DIR,
+    PREFERRED_CONFIG_DIR,
+    project_config_directory,
+)
 from railwarden.errors import ConfigurationError
 from railwarden.git import branch_exists, output, run_git
 from railwarden.util.atomic import atomic_write_text
@@ -89,6 +93,31 @@ def default_project_payload(repository_root: Path) -> dict[str, object]:
 
 def default_work_packages_payload() -> dict[str, object]:
     return {"schema_version": "1.0.0", "work_packages": []}
+
+
+def configure_setup(
+    root: Path,
+    *,
+    planner: str,
+    model: str,
+    workers: tuple[str, ...],
+    commit_approved_plan: bool | None = None,
+) -> Path:
+    config_dir = project_config_directory(root)
+    path = config_dir / "factory.yaml"
+    if not path.exists():
+        path = config_dir / "project.yaml"
+    payload = yaml.safe_load(path.read_text(encoding="utf-8"))
+    payload.setdefault("planning", {}).update({"provider": planner, "model": model})
+    worker_config = payload.setdefault("workers", {})
+    worker_config["providers"] = list(workers)
+    worker_config["concurrency"] = len(workers)
+    if commit_approved_plan is not None:
+        payload.setdefault("execution", {})["commit_approved_plan"] = (
+            commit_approved_plan
+        )
+    atomic_write_text(path, yaml.safe_dump(payload, sort_keys=False))
+    return path
 
 
 def default_validation_payload(repository_root: Path) -> dict[str, object]:

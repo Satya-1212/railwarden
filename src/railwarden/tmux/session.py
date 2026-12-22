@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -340,6 +341,8 @@ def _create_v2_session(
             "factory",
             "-c",
             root,
+            "-e",
+            f"PATH={os.environ.get('PATH', os.defpath)}",
         ]
     ).stdout.strip()
     pane_ids = {"hermes": hermes_pane}

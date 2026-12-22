@@ -3,7 +3,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
-import subprocess
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +14,9 @@ import yaml
 from railwarden.compat import environment_value, project_config_directory
 from railwarden.config.models import ProjectConfig
 from railwarden.errors import RailWardenError
-from railwarden.planning.antigravity import AntigravityClaudePlanner
+from railwarden.git import commit_paths, current_branch
+from railwarden.planning.providers import run_planner, selected_planner
+from railwarden.runtime.context import CONTEXT_FILES, context_status
 from railwarden.runtime.events import append_event
 from railwarden.runtime.tasks import ensure_task
 from railwarden.runtime.workflow import advance_workflow
@@ -215,6 +217,8 @@ def _normalize_work_packages(packages: Any) -> list[dict[str, Any]]:
         package_id = str(raw.get("id", "")).strip()
         if not package_id:
             raise RailWardenError("Each work package requires id")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", package_id):
+            raise RailWardenError(f"Invalid work package ID: {package_id!r}")
         raw_validation = raw.get("validation_commands", raw.get("validation", [])) or []
         validation_commands = sanitize_planner_validation_commands(raw_validation)
         normalized.append(
@@ -278,33 +282,20 @@ def _planner_text(
     *,
     purpose: str,
 ) -> tuple[str, dict[str, Any]]:
-    planner = AntigravityClaudePlanner(config.planner_model)
-    command = planner.command(repository=config.repository_root, prompt=prompt)
+    selection = selected_planner(config)
     timeout = float(environment_value("RAILWARDEN_PLANNER_TIMEOUT_SECONDS") or "300")
-    try:
-        completed = subprocess.run(
-            command,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RailWardenError(
-            f"Planner timed out after {timeout:g}s during {purpose}"
-        ) from exc
-    evidence = {
-        "provider": config.planner_provider,
-        "model": config.planner_model,
+    text, stderr = run_planner(
+        selection, config.repository_root, prompt, timeout=timeout
+    )
+    return text, {
+        "provider": selection.provider,
+        "model": selection.model,
         "purpose": purpose,
-        "command": [*command[:6], "<prompt>"],
-        "returncode": completed.returncode,
-        "stderr": completed.stderr,
+        "command": [selection.executable or selection.provider, "<prompt>"],
+        "returncode": 0,
+        "stderr": stderr,
         "timeout_seconds": timeout,
     }
-    if completed.returncode != 0:
-        raise RailWardenError(f"Planner failed: {completed.stderr.strip()}")
-    return completed.stdout, evidence
 
 
 def create_pending_plan(
@@ -414,6 +405,17 @@ def approve_latest_plan(config: ProjectConfig) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise RailWardenError("Pending plan state is invalid")
+    if payload.get("approved"):
+        return payload
+    if config.execution_commit_approved_plan:
+        if current_branch(config.repository_root) != config.integration_branch:
+            raise RailWardenError(
+                f"Switch to {config.integration_branch} before approving the plan."
+            )
+        if context_status(config, {})["status"] != "ok":
+            raise RailWardenError(
+                "Ask Hermes to complete the project context, then approve the plan again."
+            )
     packages = payload.get("work_packages")
     if not isinstance(packages, list):
         raise RailWardenError("Pending plan has no work packages")
@@ -455,6 +457,30 @@ def approve_latest_plan(config: ProjectConfig) -> dict[str, Any]:
     )
     payload["work_packages"] = normalized_packages
     _write_orchestration_artifacts(config, payload, normalized_packages)
+    if config.execution_commit_approved_plan:
+        relative_config = config_dir.relative_to(config.repository_root)
+        generated = [
+            "plan.md",
+            "work_packages.yaml",
+            "contract_freeze_manifest.yaml",
+            "model_assignment.yaml",
+            "dependency_graph.mmd",
+            "ownership_matrix.csv",
+            *(
+                f"agent_prompts/{package_id.lower()}.md"
+                for package_id in (
+                    str(package["id"])
+                    for package in normalized_packages
+                    if isinstance(package, dict)
+                )
+            ),
+        ]
+        payload["contract_commit"] = commit_paths(
+            config.repository_root,
+            "Approve RailWarden work packages",
+            [str(relative_config / name) for name in generated]
+            + [f"context/{name}" for name in CONTEXT_FILES],
+        )
     for package in normalized_packages:
         if isinstance(package, dict):
             ensure_task(

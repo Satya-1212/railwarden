@@ -8,6 +8,7 @@ from railwarden.errors import ConfigurationError
 
 KNOWN_PROVIDERS = {
     "codex",
+    "claude",
     "antigravity",
     "composer",
     "openai",
@@ -95,7 +96,7 @@ def _split_model_base_url(provider: str, model_part: str) -> tuple[str, str | No
 
 
 def provider_transport(provider: str) -> str:
-    if provider in {"codex", "antigravity", "composer"}:
+    if provider in {"codex", "claude", "antigravity", "composer"}:
         return "cli"
     if provider == "ollama":
         return "http"

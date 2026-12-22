@@ -4,6 +4,22 @@ All notable changes are documented here following Keep a Changelog principles. T
 
 ## [Unreleased]
 
+### Added
+
+- Guided `warden setup` selects a planner and coding workers, connects Hermes,
+  and starts tmux from a dedicated integration branch.
+- Claude Code and Codex can plan work using their CLI sign-ins. Claude Code can
+  also run coding packages. Antigravity remains available.
+- Approval in guided projects commits the project context and frozen contracts
+  before workers start.
+
+### Fixed
+
+- Feed Codex coding prompts through stdin and preserve the structured result
+  written by the worker.
+
+## [v0.3.11]
+
 ### Fixed
 
 - Declare the MCP 1.x dependency so fresh installs start the CLI, and use the same

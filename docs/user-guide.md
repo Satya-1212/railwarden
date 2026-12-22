@@ -10,72 +10,44 @@ Workers do scoped implementation.
 
 ## 1. Install RailWarden
 
-Prerequisites:
-
-- Python 3.12
-- Git
-- `uv`
-- `tmux` for the local pane runtime
-- Hermes Agent for the supervisor/console flow
-- Provider CLIs or API keys for the workers you plan to run
-
-Install from a checkout:
+Install Git, Python 3.12, pipx, tmux, Hermes Agent, and the agent CLIs you want to use.
 
 ```bash
-git clone https://github.com/advaith-1212/railwarden.git
-cd railwarden
-uv tool install --editable .
+pipx install --python python3.12 railwarden
 warden version
 ```
 
-Update later:
+Sign in with the selected CLIs using `codex login`, `claude auth login`, or
+`agy login`. Run `hermes model` if Hermes needs to connect to your provider.
+
+## 2. Set up the factory
+
+From a clean Git repository, run:
 
 ```bash
-warden update
+warden setup
 ```
 
-For development:
+Choose a planner, its model, one or more workers, and the Hermes account.
+Claude Code, Codex, and Antigravity can plan. Claude Code, Codex, Antigravity,
+and Composer can write code. You can use Claude Code to plan and Codex to
+implement with Hermes coordinating the work. Provider choices are independent.
+
+The wizard offers to commit the configuration on the integration branch and
+opens tmux when the selected tools are ready. If a dependency is missing,
+setup saves your choices and shows what to install or how to sign in. Run
+`warden start` to open the saved factory. Use `warden setup --no-launch` to
+save the setup and open the factory later.
+
+`warden setup --yes` creates configuration for scripts. Use flags to choose
+providers without prompts, then commit the configuration and enter your
+integration branch before starting:
 
 ```bash
-uv sync
-uv run warden --help
-```
-
-## 2. Prepare A Target Repository
-
-In the repository you want RailWarden to manage:
-
-```bash
-cd /path/to/project
-warden setup --yes
+warden setup --yes --planner claude --worker codex
 warden doctor
+warden start
 ```
-
-Setup creates committed configuration:
-
-```text
-.railwarden/project.yaml
-.railwarden/work_packages.yaml
-.railwarden/validation.yaml
-.railwarden/state-schema-version
-context/
-```
-
-It also ensures local runtime paths stay ignored:
-
-```text
-.railwarden-runtime/
-.railwarden-worktrees/
-```
-
-Run this before serious work:
-
-```bash
-warden context status
-```
-
-If the status says `needs_population`, fill the context files before asking
-agents to implement large changes.
 
 ## 3. Populate Project Context
 
@@ -90,7 +62,7 @@ context/TEST_STRATEGY.md
 context/CONTRIBUTING_AGENTS.md
 ```
 
-Hermes should write the content. RailWarden owns the location and enforcement. Workers
+Describe your goal in the Hermes pane. Hermes fills in missing context and asks the planner for work packages. RailWarden owns the location and enforcement. Workers
 read context refs and should not casually mutate them.
 
 You can update context through the CLI:
@@ -190,14 +162,15 @@ User gives goal to Hermes
 CLI equivalents:
 
 ```bash
-warden plan "implement the goal"
+warden run "implement the goal"
 warden approve plan
-warden approve-contracts
 warden controller --once
 ```
 
-Use Hermes for the conversation and decisions. Use RailWarden for durable state
-transitions.
+In guided projects, approval commits the context and frozen plan on the
+integration branch before workers start. The running controller dispatches
+eligible work automatically. For packages that require operator sign-off, inspect
+the change and use `warden approve-merge <task-id>` to authorize integration.
 
 ## 7. Supervise The Run
 

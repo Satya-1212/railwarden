@@ -11,20 +11,22 @@ warden --help
 
 ## First Run
 
-In the repository you want RailWarden to control:
+Run `warden setup` from a clean Git repository. Choose the planner, coding
+workers, and Hermes model in the wizard. The wizard saves those choices on the
+integration branch and opens tmux. When a prerequisite is missing, it shows
+the installation or sign-in step to complete before `warden start`.
+
+For scripts, `warden setup --yes` scaffolds configuration. Choose tools with
+`--planner`, `--planner-model`, and repeatable `--worker`.
 
 ```bash
-warden setup --yes
+warden setup --yes --planner claude --worker codex
 warden doctor
 ```
 
-`warden setup --yes` writes committed project files under `.railwarden/`, creates context
-templates under `context/`, and ensures ignored runtime paths exist in
-`.gitignore`.
-
-`warden doctor` checks local prerequisites and prints actionable status for Git,
-Hermes, tmux, provider CLIs, credentials, MCP startup, runtime ignore rules, and
-configured planning/provider defaults.
+`warden doctor` reports the selected planner, provider checks, Hermes, MCP,
+and Git ignore rules. Use `warden setup --no-launch` for guided configuration
+without opening tmux.
 
 ## Runtime Launch
 
@@ -64,7 +66,7 @@ warden controller --once
 ## Planning And Approval
 
 ```bash
-warden plan "implement the requested goal"
+warden run "implement the requested goal"
 warden approve plan
 warden approve-contracts
 warden replan "reason for replan"

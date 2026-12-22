@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def write_runtime_env(path: Path, setup_names: list[str]) -> dict[str, str]:
     merged = merge_setup_env(setup_names)
     lines = ["# RailWarden runtime-only secrets. This file must remain ignored by git."]
     for key in sorted(merged):
-        lines.append(f"export {key}={json.dumps(merged[key])}")
+        lines.append(f"export {key}={shlex.quote(merged[key])}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     path.chmod(0o600)
     return merged
