@@ -4,6 +4,18 @@ All notable changes are documented here following Keep a Changelog principles. T
 
 ## [Unreleased]
 
+## [v0.4.3]
+
+### Fixed
+
+- Prepare the integration branch before creating setup files so a branch update
+  cannot remove the new configuration.
+
+### Changed
+
+- Show a planner model menu and a multi-select list for coding workers in guided
+  setup.
+
 ## [v0.4.2]
 
 ### Fixed

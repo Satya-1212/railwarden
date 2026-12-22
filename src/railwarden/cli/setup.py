@@ -8,7 +8,7 @@ from pathlib import Path
 from railwarden.cli import ui
 from railwarden.config.models import ProjectConfig
 from railwarden.errors import ConfigurationError
-from railwarden.git import run_git
+from railwarden.git import branch_exists, branch_is_ancestor, current_branch, run_git
 from railwarden.hermes.profile import hermes_executable
 from railwarden.planning.providers import (
     PLANNER_EXECUTABLES,
@@ -20,6 +20,7 @@ from railwarden.planning.providers import (
     selected_planner,
 )
 from railwarden.providers.adapters import default_adapters
+from railwarden.providers.codex import codex_models
 from railwarden.runtime.context import CONTEXT_FILES
 
 
@@ -28,6 +29,49 @@ class SetupChoices:
     planner: str
     model: str
     workers: tuple[str, ...]
+
+
+def switch_to_integration_branch(root: Path, branch: str) -> None:
+    if current_branch(root) == branch:
+        return
+    starting_head = run_git(root, "rev-parse", "--verify", "HEAD", check=False)
+    if starting_head.returncode != 0:
+        # Initialization creates the first commit in an empty repository.
+        return
+    if not branch_exists(root, branch):
+        run_git(root, "switch", "-c", branch)
+        return
+    revision = starting_head.stdout.strip()
+    can_fast_forward = branch_is_ancestor(root, branch, revision)
+    run_git(root, "switch", branch)
+    if can_fast_forward:
+        run_git(root, "merge", "--ff-only", revision)
+
+
+def choose_planner_model(provider: str, suggested: str) -> str:
+    choices = {"default": f"Use the recommended {PLANNERS[provider]} model"}
+    if provider == "codex":
+        choices.update(dict.fromkeys(codex_models(), ""))
+    elif provider == "claude":
+        choices.update(
+            {"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku"}
+        )
+    elif provider == "antigravity":
+        choices.update(
+            {
+                default_planner_model(provider): "",
+                "gemini-3.5-flash-low": "Gemini 3.5 Flash Low",
+            }
+        )
+    elif provider == "anthropic":
+        choices[default_planner_model(provider)] = ""
+    if suggested not in choices:
+        choices[suggested] = "Current model"
+    choices["custom"] = "Enter a model ID"
+    selected = ui.prompt_choice(suggested, "Planner model", choices)
+    if selected == "custom":
+        return ui.prompt_text("", "Model ID") or suggested
+    return default_planner_model(provider) if selected == "default" else selected
 
 
 def choose_setup(
@@ -76,23 +120,22 @@ def choose_setup(
         else default_planner_model(planner)
     )
     if interactive and model is None:
-        model = ui.prompt_text(
-            suggested_model,
-            "Planner model",
-            hint="Press Enter for the suggested model, or type a model ID from your provider.",
-        )
+        model = choose_planner_model(planner, suggested_model)
     suggested_workers = tuple(
-        name
-        for name in (config.worker_providers if config else ())
-        if name in installed
+        name for name in (config.worker_providers if config else ()) if name in adapters
     ) or (next((name for name in adapters if name in installed), "codex"),)
     if interactive and workers is None:
-        names = ", ".join(adapters)
-        workers = ui.prompt_text(
-            ", ".join(suggested_workers),
+        labels = {**PLANNERS, "composer": "Composer"}
+        workers = ui.prompt_multiple(
+            suggested_workers,
             "Which tools should write code?",
-            hint=f"Enter one or more names separated by commas. Choices are {names}.",
-        ).split(",")
+            {
+                name: labels[name]
+                if name in installed
+                else f"{labels[name]} (install required)"
+                for name in adapters
+            },
+        )
     chosen_workers = tuple(
         dict.fromkeys(
             name.strip().lower()

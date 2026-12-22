@@ -17,24 +17,22 @@ from railwarden.cli.setup import (
     choose_setup,
     launch_blockers,
     setup_paths,
+    switch_to_integration_branch,
     unrelated_tracked_changes,
 )
-from railwarden.compat import environment_value, project_config_directory
-from railwarden.config.init import configure_setup, initialize_project
+from railwarden.compat import environment_value
+from railwarden.config.init import (
+    DEFAULT_INTEGRATION_BRANCH,
+    configure_setup,
+    initialize_project,
+    setup_config_path,
+)
 from railwarden.config.loader import load_project_files
 from railwarden.config.models import ProjectConfig
 from railwarden.engine.controller import controller_tick
 from railwarden.engine.dashboard import render_dashboard
 from railwarden.errors import RailWardenError
-from railwarden.git import (
-    branch_is_ancestor,
-    commit_paths,
-    current_branch,
-    discover_repo,
-    head,
-    run_git,
-    tracked_is_clean,
-)
+from railwarden.git import commit_paths, discover_repo, tracked_is_clean
 from railwarden.hermes.kanban import (
     HermesAdapter,
     apply_bootstrap,
@@ -192,10 +190,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     root = discover_repo(Path.cwd())
-    config_dir = project_config_directory(root)
-    configured = any(
-        (config_dir / name).exists() for name in ("project.yaml", "factory.yaml")
-    )
+    config_file = setup_config_path(root)
+    configured = config_file is not None
     interactive = sys.stdin.isatty() and not args.yes
     explicit_choices = (
         args.planner is not None or args.planner_model is not None or bool(args.worker)
@@ -223,16 +219,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
         raise RailWardenError(
             "Stop the running factory with warden stop before changing its setup."
         )
-    if interactive and not tracked_is_clean(root):
-        config_file = config_dir / "factory.yaml"
-        if not config_file.is_file():
-            config_file = config_dir / "project.yaml"
-        if not configured or unrelated_tracked_changes(
-            root, setup_paths(root, config_file)
-        ):
-            raise RailWardenError(
-                "Commit your project changes before setting up the integration branch."
-            )
+    if (
+        interactive
+        and not tracked_is_clean(root)
+        and (
+            config_file is None
+            or unrelated_tracked_changes(root, setup_paths(root, config_file))
+        )
+    ):
+        raise RailWardenError(
+            "Commit your project changes before setting up the integration branch."
+        )
 
     if interactive:
         ui.banner("Set up RailWarden", subtitle=str(root))
@@ -251,18 +248,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
         "Save these choices and commit the generated setup files on the integration branch?",
     ):
         return 0
-    if not configured:
+    if not configured and interactive:
+        # A fast-forward can remove files that were committed and then deleted
+        # on the starting branch. Generate setup files after updating the branch.
+        switch_to_integration_branch(root, DEFAULT_INTEGRATION_BRANCH)
+    if setup_config_path(root) is None:
         initialize_project(root, yes=True)
     config = load_project_files(root).project
     old_profile = load_session_profile(config)
-    if interactive and current_branch(root) != config.integration_branch:
-        starting_head = head(root)
-        can_fast_forward = branch_is_ancestor(
-            root, config.integration_branch, starting_head
-        )
-        run_git(root, "switch", config.integration_branch)
-        if can_fast_forward and head(root) != starting_head:
-            run_git(root, "merge", "--ff-only", starting_head)
+    if interactive:
+        switch_to_integration_branch(root, config.integration_branch)
 
     config_path = configure_setup(
         root,
