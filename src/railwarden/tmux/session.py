@@ -79,7 +79,9 @@ def launch_layout(
             _pane_title(
                 profile.orchestrator, label="Hermes", budget=profile.budget_label
             ),
-            f"{source_env} && cd {root} && {hermes_command}",
+            f"{source_env} && cd {root} && "
+            "echo 'Starting Hermes. The first launch may take a few minutes.' && "
+            f"exec {hermes_command}",
             "factory",
         ),
         PaneSpec(
@@ -411,15 +413,27 @@ def _create_v2_session(
                 ]
             ).stdout.strip()
 
-    for spec in specs:
-        pane = pane_ids[spec.key]
-        tmux(["select-pane", "-t", pane, "-T", spec.title])
-        tmux(["send-keys", "-t", pane, spec.command, "C-m"])
-
     tmux(["set-option", "-t", name, "mouse", "on"])
     tmux(["set-option", "-t", name, "remain-on-exit", "on"])
     tmux(["set-option", "-t", name, "pane-border-status", "top"])
     tmux(["set-option", "-t", name, "pane-border-format", " #{pane_title} "])
+    for spec in specs:
+        pane = pane_ids[spec.key]
+        tmux(
+            [
+                "respawn-pane",
+                "-k",
+                "-t",
+                pane,
+                "-c",
+                root,
+                "/bin/sh",
+                "-c",
+                spec.command,
+            ]
+        )
+        tmux(["select-pane", "-t", pane, "-T", spec.title])
+
     atomic_write_json(
         config.runtime_directory / "state" / "tmux-session.json",
         {

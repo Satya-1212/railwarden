@@ -233,8 +233,7 @@ def test_hermes_profile_generation_is_runtime_only(git_repo: Path) -> None:
     assert "mcp_servers:" in config
     assert "command: warden" in config
     assert Path(hermes.command[3]).name in {"hermes", "hermes-agent"}
-    assert hermes.command[4] == "chat"
-    assert "--cli" in hermes.command
+    assert hermes.command[4:] == ("chat", "--cli")
     mcp = json.loads(hermes.mcp_config_path.read_text(encoding="utf-8"))
     server = mcp["mcpServers"]["railwarden"]
     assert server == {

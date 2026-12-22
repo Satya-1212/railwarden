@@ -107,8 +107,6 @@ def generate_hermes_profile(
         executable,
         "chat",
         "--cli",
-        "--source",
-        "railwarden",
     )
     return HermesRuntimeProfile(
         home=home,

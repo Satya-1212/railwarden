@@ -4,6 +4,13 @@ All notable changes are documented here following Keep a Changelog principles. T
 
 ## [Unreleased]
 
+## [v0.4.4]
+
+### Fixed
+
+- Start Hermes with the standard CLI session source accepted by the gateway.
+- Start tmux pane commands directly so shell setup does not appear in the panes.
+
 ## [v0.4.3]
 
 ### Fixed
