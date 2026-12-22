@@ -16,7 +16,7 @@ from railwarden.config.loader import load_project_files
 from railwarden.engine.controller import controller_tick
 from railwarden.engine.dashboard import render_dashboard
 from railwarden.errors import RailWardenError
-from railwarden.git import changed_files_in_commit, discover_repo, head
+from railwarden.git import discover_repo
 from railwarden.hermes.kanban import (
     HermesAdapter,
     apply_bootstrap,
@@ -32,7 +32,11 @@ from railwarden.hermes.mailbox import (
     read_messages,
 )
 from railwarden.hermes.profile import generate_hermes_profile
-from railwarden.integration.manager import integrate_one
+from railwarden.integration.manager import (
+    approve_merge,
+    integrate_next,
+    integration_candidates,
+)
 from railwarden.mcp.server import serve as serve_mcp
 from railwarden.migration.tmom import dry_run_tmom_adoption
 from railwarden.models.registry import list_models, validate_model_refs
@@ -78,8 +82,8 @@ from railwarden.scheduler.classifier import (
 )
 from railwarden.scheduler.dag import Dag
 from railwarden.tmux.session import create_session, panes, session_name, stop_session
-from railwarden.validation.package import run_package_validation
-from railwarden.validation.review import run_package_review
+from railwarden.validation.package import validate_task_package
+from railwarden.validation.review import review_task_package
 
 
 def configured_project(start: Path) -> tuple[Path, Any]:
@@ -210,6 +214,7 @@ def cmd_plan(_args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     states = classify_packages(files.project, files.packages)
     plan = execution_plan(files.project, states)
+    plan["integration_queue"] = integration_candidates(files)
     critical_path = Dag(files.packages).critical_path() if files.packages else ()
     payload = {
         "packages": [state.to_dict() for state in states],
@@ -1426,13 +1431,7 @@ def cmd_reject(args: argparse.Namespace) -> int:
 
 def cmd_approve_merge(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
-    task, _package = _task_and_package(files, args.identifier)
-    updated = transition_task(
-        files.project.runtime_directory,
-        task,
-        "merge_approved",
-        {"merge_approved_by": "human", "merge_approved_at": time.time()},
-    )
+    updated = approve_merge(files, args.identifier, source="cli")
     print(f"Approved merge for {updated.get('id')}.")
     return 0
 
@@ -1464,17 +1463,7 @@ def cmd_abort_goal(args: argparse.Namespace) -> int:
 def cmd_validate_package(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     task, package = _task_and_package(files, args.identifier)
-    workspace = Path(
-        str(task.get("worktree", package_worktree(files.project, package)))
-    )
-    commit_hash = str(task.get("commit_hash") or head(workspace))
-    evidence = run_package_validation(files.project, package, workspace, commit_hash)
-    transition_task(
-        files.project.runtime_directory,
-        task,
-        "validated" if evidence["status"] == "passed" else "blocked",
-        {"package_validation": evidence},
-    )
+    evidence = validate_task_package(files.project, package, task)
     print(json.dumps(evidence, indent=2, sort_keys=True, default=str))
     return 0
 
@@ -1482,30 +1471,8 @@ def cmd_validate_package(args: argparse.Namespace) -> int:
 def cmd_review_package(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
     task, package = _task_and_package(files, args.identifier)
-    workspace = Path(
-        str(task.get("worktree", package_worktree(files.project, package)))
-    )
-    commit_hash = str(task.get("commit_hash") or head(workspace))
-    changed = changed_files_in_commit(workspace, commit_hash)
-    validation = task.get("package_validation")
-    if not isinstance(validation, dict):
-        validation = run_package_validation(
-            files.project, package, workspace, commit_hash
-        )
-    review = run_package_review(
-        files.project,
-        package,
-        task=task,
-        worker_provider=str(task.get("provider", "")),
-        reviewer_provider=args.reviewer,
-        changed_files=changed,
-        validation_evidence=validation,
-    )
-    transition_task(
-        files.project.runtime_directory,
-        task,
-        "review_passed" if review["status"] == "passed" else "blocked",
-        {"review": review},
+    review = review_task_package(
+        files.project, package, task, reviewer_provider=args.reviewer
     )
     print(json.dumps(review, indent=2, sort_keys=True, default=str))
     return 0
@@ -2217,25 +2184,11 @@ def cmd_hermes_supervisor(args: argparse.Namespace) -> int:
 
 def cmd_integrate(args: argparse.Namespace) -> int:
     _, files = configured_project(Path.cwd())
-    states = classify_packages(files.project, files.packages)
-    plan = execution_plan(files.project, states)
-    queue = plan.get("integration_queue", [])
-    if not isinstance(queue, list) or not queue:
+    result = integrate_next(files, execute=args.execute)
+    if result is None:
         print("Integration queue is empty.")
         return 0
-    print(
-        json.dumps(
-            integrate_one(
-                config=files.project,
-                candidate=queue[0],
-                validation_commands=files.validation,
-                execute=args.execute,
-            ),
-            indent=2,
-            sort_keys=True,
-            default=str,
-        )
-    )
+    print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
 
 

@@ -14,7 +14,7 @@ from railwarden.compat import (
 from railwarden.config.models import ProjectConfig, ProjectFiles, WorkPackage
 from railwarden.errors import GitError, ValidationError
 from railwarden.git import branch_exists, head, is_clean, tracked_is_clean
-from railwarden.integration.manager import integrate_one
+from railwarden.integration.manager import integrate_next
 from railwarden.planning.pipeline import plan_is_approved
 from railwarden.processes.supervisor import launch_managed, process_alive
 from railwarden.processes.tmux_runner import launch_tmux_managed, pane_for_worker
@@ -55,18 +55,14 @@ from railwarden.scheduler.classifier import (
     package_branch,
     package_worktree,
 )
-from railwarden.validation.package import run_package_validation
-from railwarden.validation.review import (
-    requires_human_merge_approval,
-    run_package_review,
-)
+from railwarden.validation.review import review_task_package
 from railwarden.validation.worker_result import (
     load_worker_result,
     validate_completed_package,
 )
 from railwarden.workers.completion import complete_worker_task
 
-TERMINAL_STATES = {"merged", "blocked", "failed"}
+TERMINAL_STATES = {"merged", "rejected", "blocked", "failed"}
 ACTIVE_STATES = {"assigned", "running", "validating", "reviewing", "integrating"}
 TMUX_STALE_SECONDS = 30 * 60
 
@@ -570,7 +566,7 @@ def reconcile_processes(files: ProjectFiles) -> list[dict[str, Any]]:
     tasks = load_tasks(config.runtime_directory)
     for task in tasks:
         status = str(task.get("status", ""))
-        if status not in ACTIVE_STATES:
+        if status not in ACTIVE_STATES or status == "integrating":
             continue
         process_path = _process_path(config, str(task["id"]))
         if not process_path.exists():
@@ -624,31 +620,17 @@ def reconcile_processes(files: ProjectFiles) -> list[dict[str, Any]]:
                         expected_branch=branch,
                     )
                     commit_hash = str(result.get("commit_hash") or head(workspace))
-                    validation = run_package_validation(
-                        config, package, workspace, commit_hash
-                    )
-                    transition_task(
-                        config.runtime_directory,
-                        task,
-                        "reviewing",
-                        {
-                            "commit_hash": commit_hash,
-                            "package_validation": validation,
-                        },
-                    )
                     advance_workflow(config.runtime_directory, "PACKAGE_REVIEW")
-                    review = run_package_review(
+                    review = review_task_package(
                         config,
                         package,
-                        task=task,
-                        worker_provider=provider,
+                        task,
                         reviewer_provider=_reviewer_provider_for(
                             files, package, provider
                         ),
-                        changed_files=[str(item) for item in result["changed_files"]],
-                        validation_evidence=validation,
+                        expected_revision=commit_hash,
                     )
-                except ValidationError as exc:
+                except (GitError, ValidationError) as exc:
                     handoff_or_block(
                         files,
                         task,
@@ -682,23 +664,6 @@ def reconcile_processes(files: ProjectFiles) -> list[dict[str, Any]]:
                     continue
                 record_success(config.runtime_directory, provider)
                 _set_provider_agent_ready(files, provider, active_task=str(task["id"]))
-                next_status = (
-                    "merge_ready"
-                    if requires_human_merge_approval(package)
-                    else "review_passed"
-                )
-                transition_task(
-                    config.runtime_directory,
-                    task,
-                    next_status,
-                    {
-                        "commit_hash": result.get("commit_hash"),
-                        "review": review,
-                        "merge_approval_required": requires_human_merge_approval(
-                            package
-                        ),
-                    },
-                )
             elif result.get("status") == "blocked":
                 _set_provider_agent_ready(files, provider, active_task=str(task["id"]))
                 transition_task(
@@ -1126,46 +1091,21 @@ def controller_tick(
     reconcile_processes(files)
     _default_supervisor_decisions(files)
     integrated: dict[str, Any] | None = None
+    integration_error: str | None = None
     if integrate:
-        candidates = integration_candidates(files)
-        if candidates:
-            candidate = candidates[0]
-            task_id = str(candidate.get("task_id") or "")
-            tasks_by_id = _task_by_id(load_tasks(config.runtime_directory))
-            task = tasks_by_id.get(task_id)
-            if task is not None:
-                transition_task(config.runtime_directory, task, "integrating")
-            advance_workflow(config.runtime_directory, "DEPENDENCY_SAFE_MERGE")
-            try:
-                integrated = integrate_one(
-                    config=config,
-                    candidate=candidate,
-                    validation_commands=files.validation,
-                    execute=True,
-                )
-            except (GitError, ValidationError) as exc:
-                if task is not None:
-                    transition_task(
-                        config.runtime_directory,
-                        task,
-                        "failed",
-                        {"reason": str(exc)},
-                    )
-            else:
-                if task is not None:
-                    transition_task(
-                        config.runtime_directory,
-                        task,
-                        "merged",
-                        {"integration": integrated},
-                    )
-                advance_workflow(config.runtime_directory, "INTEGRATION_VALIDATION")
+        try:
+            integrated = integrate_next(files, execute=True)
+        except (GitError, ValidationError) as exc:
+            integration_error = str(exc)
     tasks = load_tasks(config.runtime_directory)
     running = sum(1 for task in tasks if str(task.get("status")) in ACTIVE_STATES)
     slots = max(config.worker_concurrency - running, 0)
     launched: list[dict[str, Any]] = []
+    result = {"status": "ok", "launched": launched, "integrated": integrated}
+    if integration_error is not None:
+        result["integration_error"] = integration_error
     if slots == 0:
-        return {"status": "ok", "launched": launched, "integrated": integrated}
+        return result
     for task in tasks:
         if slots <= 0:
             break
@@ -1225,7 +1165,7 @@ def controller_tick(
         launched.append({"task_id": task["id"], "provider": provider})
         advance_workflow(config.runtime_directory, "WORK_EXECUTING")
         slots -= 1
-    return {"status": "ok", "launched": launched, "integrated": integrated}
+    return result
 
 
 def _refresh_provider_health(
@@ -1259,27 +1199,6 @@ def _refresh_provider_health(
                 _set_agent_runtime_state(
                     config, agent, state="unavailable", active_task=None
                 )
-
-
-def integration_candidates(files: ProjectFiles) -> list[dict[str, Any]]:
-    tasks_by_package = {
-        str(task.get("package_id")): task
-        for task in load_tasks(files.project.runtime_directory)
-    }
-    states = classify_packages(files.project, files.packages)
-    candidates = [
-        {
-            "package_id": state.package_id,
-            "name": state.name,
-            "branch": state.branch,
-            "head": state.head or head(files.project.repository_root, state.branch),
-            "task_id": state.task_id,
-        }
-        for state in states
-        if str(tasks_by_package.get(state.package_id, {}).get("status"))
-        in {"review_passed", "merge_approved", "integration_ready"}
-    ]
-    return sorted(candidates, key=lambda item: str(item["package_id"]))
 
 
 def save_all_tasks(config: ProjectConfig, tasks: list[dict[str, Any]]) -> None:

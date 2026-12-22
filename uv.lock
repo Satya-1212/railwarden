@@ -1565,11 +1565,11 @@ wheels = [
 
 [[package]]
 name = "railwarden"
-version = "0.3.10"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
     { name = "langgraph" },
+    { name = "mcp" },
     { name = "pydantic-ai" },
     { name = "pyyaml" },
     { name = "questionary" },
@@ -1591,6 +1591,7 @@ dev = [
 requires-dist = [
     { name = "jsonschema", specifier = ">=4.22" },
     { name = "langgraph", specifier = ">=1.0" },
+    { name = "mcp", specifier = ">=1.28.1,<2" },
     { name = "pydantic-ai", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0.1" },
     { name = "questionary", specifier = ">=2.1.0" },

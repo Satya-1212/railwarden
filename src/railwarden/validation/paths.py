@@ -13,22 +13,16 @@ def normalize_repo_path(path: str) -> str:
 
 
 def path_is_within(path: str, root: str) -> bool:
-    normalized_path = normalize_repo_path(path)
     normalized_root = normalize_repo_path(root)
-    if (
-        PurePosixPath(normalized_path).is_absolute()
-        or ".." in PurePosixPath(normalized_path).parts
-    ):
+    parsed = PurePosixPath(path)
+    if not normalized_root or parsed.is_absolute() or ".." in parsed.parts:
         return False
-    return normalized_path == normalized_root or normalized_path.startswith(
-        normalized_root + "/"
-    )
+    return path == normalized_root or path.startswith(normalized_root + "/")
 
 
-def validate_owned_paths(
+def validate_changed_paths(
     *,
     changed_files: list[str],
-    reported_files: list[str],
     owned_paths: tuple[str, ...],
     forbidden_paths: tuple[str, ...],
 ) -> None:
@@ -52,8 +46,25 @@ def validate_owned_paths(
         raise ValidationError(
             "Forbidden paths changed: " + ", ".join(sorted(forbidden))
         )
-    changed_set = {normalize_repo_path(path) for path in changed_files}
-    reported_set = {normalize_repo_path(path) for path in reported_files}
+
+
+def validate_owned_paths(
+    *,
+    changed_files: list[str],
+    reported_files: list[str],
+    owned_paths: tuple[str, ...],
+    forbidden_paths: tuple[str, ...],
+) -> None:
+    validate_changed_paths(
+        changed_files=changed_files,
+        owned_paths=owned_paths,
+        forbidden_paths=forbidden_paths,
+    )
+    changed_set = set(changed_files)
+    reported_set = {
+        path if path in changed_set else normalize_repo_path(path)
+        for path in reported_files
+    }
     if changed_set != reported_set:
         raise ValidationError(
             "changed_files mismatch: "

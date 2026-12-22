@@ -8,6 +8,7 @@ ledger, validation, retry, and integration mechanics used by the runtime.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,13 @@ from railwarden.config.init import initialize_project
 from railwarden.config.loader import load_project_files
 from railwarden.config.models import ValidationCommand
 from railwarden.git import current_branch, head, run_git
-from railwarden.integration.manager import integrate_one
+from railwarden.integration.manager import integrate_next
 from railwarden.provisioning.worktrees import ensure_worktree
 from railwarden.runtime.events import append_event
 from railwarden.runtime.tasks import ensure_task, transition_task
-from railwarden.scheduler.classifier import classify_packages
+from railwarden.scheduler.classifier import package_worktree
 from railwarden.util.atomic import atomic_write_json
+from railwarden.validation.review import review_task_package
 from railwarden.validation.runner import run_validation_suite
 
 DEMO_MARKER = "demo.yaml"
@@ -131,6 +133,9 @@ def run_demo(repository: Path) -> dict[str, Any]:
     files = load_project_files(repository)
     runtime = files.project.runtime_directory
     started = time.time()
+    atomic_write_json(
+        runtime / "state" / "pending-plan.json", {"approved": True, "run_id": "demo"}
+    )
     append_event(runtime, "demo_started", {"provider": "scripted-fake"})
     tasks = {
         package_id: ensure_task(
@@ -147,13 +152,18 @@ def run_demo(repository: Path) -> dict[str, Any]:
         result = ensure_worktree(
             repository=repository,
             integration_branch=files.project.integration_branch,
-            workspace=files.project.worktree_root / package_id.lower(),
+            workspace=package_worktree(files.project, files.packages[package_id]),
             branch=f"railwarden/{package_id}",
             action="execute",
         )
         workspace = Path(str(result["workspace"]))
         worktrees[package_id] = workspace
-        transition_task(runtime, tasks[package_id], "running", {"attempt": 1})
+        transition_task(
+            runtime,
+            tasks[package_id],
+            "running",
+            {"attempt": 1, "worktree": str(workspace), "provider": "scripted-fake"},
+        )
         append_event(
             runtime,
             "scripted_worker_started",
@@ -196,42 +206,20 @@ def run_demo(repository: Path) -> dict[str, Any]:
     success_command = ValidationCommand(
         "demo-validation", Path(), ("python", "-c", "print('demo ok')")
     )
-    # Classifying the packages validates the frozen dependency DAG; active tasks
-    # are deliberately integrated through their explicit, recorded candidates.
-    classify_packages(files.project, files.packages)
-    first = {
-        "package_id": "DEMO-1",
-        "name": files.packages["DEMO-1"].name,
-        "branch": "railwarden/DEMO-1",
-        "head": commits["DEMO-1"],
-        "task_id": tasks["DEMO-1"]["id"],
-    }
-    first_merge = integrate_one(
-        config=files.project,
-        candidate=first,
-        validation_commands=(success_command,),
-        execute=True,
-    )
-    transition_task(runtime, tasks["DEMO-1"], "merged", {"commit": commits["DEMO-1"]})
+    files = replace(files, validation=(success_command,))
+    review_task_package(files.project, files.packages["DEMO-1"], tasks["DEMO-1"])
+    first_merge = integrate_next(files, execute=True)
+    if first_merge is None:
+        raise RuntimeError("DEMO-1 did not pass the integration gate")
+
     commits["DEMO-2"] = _worker_commit(
         worktrees["DEMO-2"], "worker-two.txt", "dependent worker\n", "demo: worker two"
     )
     transition_task(runtime, tasks["DEMO-2"], "validating", {"attempt": 1})
-    classify_packages(files.project, files.packages)
-    second = {
-        "package_id": "DEMO-2",
-        "name": files.packages["DEMO-2"].name,
-        "branch": "railwarden/DEMO-2",
-        "head": commits["DEMO-2"],
-        "task_id": tasks["DEMO-2"]["id"],
-    }
-    second_merge = integrate_one(
-        config=files.project,
-        candidate=second,
-        validation_commands=(success_command,),
-        execute=True,
-    )
-    transition_task(runtime, tasks["DEMO-2"], "merged", {"commit": commits["DEMO-2"]})
+    review_task_package(files.project, files.packages["DEMO-2"], tasks["DEMO-2"])
+    second_merge = integrate_next(files, execute=True)
+    if second_merge is None:
+        raise RuntimeError("DEMO-2 did not pass the integration gate")
     report = {
         "schema_version": "1.0.0",
         "status": "passed",

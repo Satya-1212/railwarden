@@ -85,7 +85,20 @@ warden validate <task-id>
 warden review <task-id>
 warden approve-merge <task-id>
 warden integrate
+warden integrate --execute
 ```
+
+The CLI, controller, and MCP use the same integration gate. It requires an
+approved plan when configured, merged dependencies, and passing package validation
+and review for the current commit and work-package contract. High-risk, critical,
+and manually gated packages require an operator to run `warden approve-merge`.
+Run `warden review` again after changing the branch or contract, then renew any
+required approval. This also refreshes evidence from older RailWarden versions.
+
+`warden integrate` previews the next eligible package. `warden integrate --execute`
+merges the checked commit into the configured integration branch and runs project
+validation. When the command started on a different branch, RailWarden restores
+that checkout after validation and leaves the merge on the integration branch.
 
 Agent and quota controls:
 
